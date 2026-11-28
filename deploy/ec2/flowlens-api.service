@@ -1,0 +1,25 @@
+[Unit]
+Description=FlowLens Express API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=flowlens
+Group=flowlens
+WorkingDirectory=/opt/flowlens/api
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/flowlens/api/.env
+ExecStart=/usr/bin/node /opt/flowlens/api/dist/src/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
