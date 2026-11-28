@@ -1,131 +1,110 @@
-# Running the FlowLens prototype
+# Run and explore FlowLens
 
-The UI is a React application in `client/`; Express and Prisma remain in `api/`.
-All source records are fictional records created inside FlowLens. No provider
-credentials, official APIs, webhooks, background workers or scheduled jobs are used.
+Use this guide to get a local copy running, load example data, and see how an issue makes its way from entry to the dashboard. The [EC2 runbook](../deploy/ec2/README.md) covers the hosted setup.
 
-## Start
+## 1. Choose a database
 
-1. Start PostgreSQL with your existing setup. Alternatively, set
-   `POSTGRES_PASSWORD` and run `docker compose up -d` from the repository root.
-2. Configure `api/.env` from `api/.env.example`. For Compose, use
-   `postgresql://flowlens:<your-password>@localhost:5432/flowlens` as `DATABASE_URL`.
-   Generate `JWT_SECRET` with Node's `crypto.randomBytes(32).toString('hex')`.
-3. In `api/`, run `pnpm install`, `pnpm exec prisma migrate deploy`, then
-   `pnpm exec prisma generate`.
-4. Optional demo: set `DEMO_PASSWORD` to a chosen password of 12–72 UTF-8 bytes,
-   then run `pnpm demo:seed`. It creates two clearly marked demo projects and five
-   demo users. Sign in as `admin@flowlens.demo` with your chosen password.
-   Re-running the script preserves existing records and passwords; it never wipes
-   a database. Demo emails belonging to non-demo users are rejected.
-5. Run `pnpm dev` in `api/`. Run `npm install` and `npm run dev` in `client/`.
-   On PowerShell with script execution disabled, use `npm.cmd`.
-6. Open the Vite URL. The API defaults to port 3000. Override it with
-   `client/.env` using the documented `VITE_API_URL`.
+Install Node.js 24 and pnpm 10.33.0. npm comes with Node.js.
 
-## Demonstration
+```sh
+node --version
+npm install -g pnpm@10.33.0
+pnpm --version
+```
 
-- Portfolio → select Payment Platform → inspect project delivery and warnings.
-- Jira → add a Jira project, then issues and a sprint. Assignees are explicitly
-  selected from internal project members. No username guessing occurs.
-- Development → create a repository, then a PR, commits and reviews. Open a PR
-  and choose **Link related work** to reference an issue or contain a commit.
-  Every link requires a reason; unlinking records leaves an activity event.
-- Meetings → create a Calendar event, actual Meet session, notes/transcript
-  artifact, decisions and action items. An action can explicitly reference a Jira
-  issue. A missing transcript remains unavailable; the app invents no summary.
-- Settings → create the four source connections. Manual **Sync now** copies
-  staged records into the reporting view, records run state/count, computes
-  deterministic metrics, captures a snapshot and evaluates risk alerts.
-- Edit a synced issue to Blocked. Before sync the staged state is visible to
-  admins, but report calculations retain the synced version. Sync Jira and see
-  the changed metric, timeline and warning. Repeating the same sync processes
-  zero unchanged records and does not duplicate source objects.
-- Team → select a person to inspect assignments and requested reviews.
-- Reports → select 7/30/90 days, inspect metric definitions, sprint baselines,
-  immutable saved snapshots, and download a CSV.
-- Features → edit features/milestones and associate work explicitly. Project
-  administration retains the previously agreed global/scoped admin permissions.
+Choose one PostgreSQL database for development. A Neon connection string is enough if you already have a development database. Keep the SSL options in the URL from Neon.
 
-## Privacy and data semantics
+To run PostgreSQL locally with Docker Compose, set `POSTGRES_PASSWORD` in your terminal and start the database from the repository root. On Windows PowerShell, use `$env:POSTGRES_PASSWORD = 'choose-a-local-password'` to set the variable.
 
-Project members can read only assigned projects; organization admins can read
-their organization's projects. Provider mutations require global or scoped
-organization-admin access. Public signup cannot grant privileges.
-Private/Busy calendar events show only busy intervals to people outside their
-organizer/attendee list. This rule follows linked conferences and artifacts,
-including for global admins. Expired/unavailable artifact text is removed from
-read responses. Shared snapshots exclude private meeting records.
+```sh
+export POSTGRES_PASSWORD='choose-a-local-password'
+docker compose up -d postgres
+docker compose ps
+```
 
-Each connection is explicitly scoped to one project. JSONB provider details use
-kind-specific Zod schemas; relational columns store project, connection, feature,
-actor, stable external ID, timestamps and history. Reference validation rejects
-cross-project links. Records are unique by connection, kind and external ID.
+The Compose service creates a database named `flowlens` with a user named `flowlens`. It uses port `5432` and stores data in a named volume. For the example above, the URL would be `postgresql://flowlens:choose-a-local-password@localhost:5432/flowlens`. Percent-encode reserved URL characters if your password contains them.
 
-Dates are stored in UTC and rendered locally. Calendar records also retain the
-source time zone. Metrics use distinct synced records, not activity counts.
-No scope/history/baseline means unavailable, not fabricated zero. Descriptive
-workload indicators do not rank employees or estimate personal productivity.
+## 2. Configure and start the API
 
-Disconnect is reversible: it hides current source records from workspace reads
-and future calculations while retaining historical snapshots and audit entries.
-No provider secrets or real private meeting data are involved. A production
-retention/deletion policy is outside this prototype.
+Copy [the API environment example](../api/.env.example) to `api/.env`. Generate a new signing secret with this command and paste it into your local file.
 
-## API additions
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
 
-All routes use `/api/v1` and existing JWT Bearer authentication.
+| Key | What to put in it |
+| --- | --- |
+| `DATABASE_URL` | Your PostgreSQL connection string |
+| `JWT_SECRET` | Your generated secret, at least 32 bytes |
+| `PORT` | `3000` for the local setup |
+| `CLIENT_ORIGIN` | `http://localhost:5173` for the local frontend |
+| `DEMO_PASSWORD` | Optional password for newly created demo accounts |
 
-| Method | Route | Purpose |
+Use a different database URL for experiments if your hosted deployment already uses Neon. Both processes share the same data when they use the same URL. Git ignores `.env` files. Keep secrets in the API environment and use frontend `VITE_` settings only for values safe to ship to the browser.
+
+In a terminal from the repository root:
+
+```sh
+cd api
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm exec prisma migrate deploy
+pnpm exec prisma generate
+pnpm dev
+```
+
+A **migration** creates or updates database tables. `migrate deploy` applies pending files from `api/prisma/migrations/`. **Prisma Client** is the generated TypeScript interface used to query those tables. `prisma generate` writes it to `api/generated/prisma/`.
+
+Open [the API health endpoint](http://localhost:3000/health) and expect `{"status":"ok"}`. This confirms Express started. Signing in and opening a project also checks database access.
+
+## 3. Load the demo workspace
+
+In `api/.env`, set `DEMO_PASSWORD` to a password with at least 12 characters and at most 72 UTF-8 bytes. From `api/`, run:
+
+```sh
+pnpm demo:seed
+pnpm demo:verify
+```
+
+The seed creates two tagged projects, **Payment Platform** and **Developer Experience**, with five shared demo accounts and data from all four simulated sources. It syncs the records so reports are populated when you first sign in. Re-running the seed keeps existing demo records and passwords. The verifier signs in and reads the prepared projects without printing credentials.
+
+If you reuse a seeded database, set `DEMO_PASSWORD` to the password originally used for the demo accounts so the verifier can sign in.
+
+## 4. Open the React dashboard
+
+In a second terminal from the repository root:
+
+```sh
+cd client
+npm ci
+npm run dev
+```
+
+Open [localhost:5173](http://localhost:5173). Vite rebuilds the app as you edit the frontend. The local API defaults to `http://localhost:3000/api/v1`. If you change either address, update the corresponding `VITE_API_URL` in the frontend and `CLIENT_ORIGIN` in the API. For example, `localhost` and `127.0.0.1` are different browser origins.
+
+For the demo, sign in as `admin@flowlens.demo` with the password used when the account was created. For a blank database, sign up first. To provision the first global admin, open Prisma Studio from `api/` with `pnpm exec prisma studio` and set the intended user's `isAdmin` flag in the database. Sign in and use **Create new** to add an organization, its members, and a project.
+
+## 5. Walk through a project
+
+1. **Portfolio** shows the projects you can access. Open **Payment Platform** to find completion, blockers, open PRs, and unresolved actions.
+2. **Features** shows features and milestones. An admin can pick an active project member as a feature owner, add a child feature, and attach a milestone to one of the project's features.
+3. **Settings** shows connections and sync history. If you are using a blank project, connect each simulated source you want to use here first.
+4. **Jira** lets you create a Jira project, add issues, and organize them into a sprint. Edit a synced issue and set the status to **Blocked**. The change is staged. Return to **Settings** and run **Sync now** for Jira. Open **Overview** and check the blocked work count. A blocked-age alert uses the configured age threshold, so a newly blocked issue may appear in the count before it generates an alert.
+5. **Development** lets you add a repository, PR, commit, and review. Open a PR and choose **Link related work** to reference a Jira issue or attach a commit from the same repository. Add a reason for the link. In **Settings**, select **Review Jira reference suggestions** to find matches for issue keys in PR titles and branches.
+6. **Meetings** lets you add a Calendar event, link a Meet session, and record a note, transcript, decision, or action item. An action item can follow up on a Jira issue. A private event may appear as a busy interval to other project viewers.
+7. **Team** shows project members, their assignments, review requests, and declared allocation. Pick a member to see their work. An authorized admin can edit that member's allocation.
+8. **Reports** shows selectable 7-, 30-, and 90-day windows, sprint commitments, metric definitions, saved snapshots, and CSV export. **Activity** shows recorded changes such as syncs, record edits, and links.
+
+For a deeper explanation of the staged and synced views, follow the [manual sync diagram](architecture.md#4-manual-sync). For field names and endpoints, use the [API reference](../api/README.md).
+
+## 6. Check your changes
+
+| From | Command | What it checks |
 | --- | --- | --- |
-| GET | `/workspace` | Authorized organizations, projects, and safe member identities |
-| GET | `/projects/:id/workspace?days=30` | Scoped dashboard, records, metrics, history and settings |
-| GET | `/projects/:id/records` | Search/paginate by page, limit, q, kind, status, user_id, feature_id |
-| POST | `/projects/:id/connections` | Create one simulated provider connection |
-| PATCH | `/projects/:id/connections/:connectionId` | Disconnect/reconnect |
-| POST | `/projects/:id/connections/:connectionId/sync` | Manually process staged records |
-| POST | `/projects/:id/records` | Create a validated staged source record |
-| PUT | `/projects/:id/records/:recordId` | Replace editable source fields; preserve identity/history |
-| POST | `/projects/:id/links` | Create/correct an explicit typed relationship with evidence |
-| DELETE | `/projects/:id/links/:linkId` | Remove relationship with an audit event |
-| GET | `/projects/:id/suggestions` | Preview validated Jira references in PR titles/branches |
-| PATCH | `/projects/:id/settings` | Change project warning thresholds |
-| PATCH | `/projects/:id/members/:userId/allocation` | Change declared allocation percentage |
-| POST | `/projects/:id/alerts/:alertId/acknowledge` | Acknowledge a risk signal |
+| `api/` | `pnpm typecheck` | Backend and script types |
+| `api/` | `pnpm test` | Authentication, metrics, privacy rules, and duplicate read handling |
+| `api/` | `pnpm test:integration` | Authentication, permissions, and workspace behavior against PostgreSQL |
+| `api/` | `pnpm build` | Prisma generation and backend compilation |
+| `client/` | `npm run build` | Frontend TypeScript and production bundle |
+| `client/` | `npx playwright test` | Chrome workflows with mocked API responses, including mobile sign-in and project loading |
 
-Record creation payloads include `connection_id`, `external_id`, `kind`, `title`,
-`status`, optional `user_id`, optional `feature_id` and kind-specific `details`.
-See `api/src/modules/workspace/workspace.schema.ts` for the exact field contract;
-the dashboard forms expose these fields without asking users to write JSON.
-
-## Verification and boundaries
-
-Backend: `pnpm test`, `pnpm build`, and (with migrated PostgreSQL)
-`pnpm test:integration`. Frontend: `npm run build`; `npx playwright test` uses
-installed Chrome. Browser contract tests mock backend responses explicitly and
-are not a substitute for PostgreSQL integration tests.
-
-Prototype adaptations: one project per source connection; provider-specific
-details live in validated JSONB instead of many provider tables; no automatic
-source imports; no real OAuth/webhook/queue/retry infrastructure; no LLM or
-predictive delivery promises. Saved metrics are formula-versioned. CSV export is
-provided; PDF export and a production deployment are deferred. Workspace
-aggregates load the bounded prototype dataset; the record-list endpoint is
-paginated, while server-side pagination of all aggregate panels remains future
-scaling work.
-
-Implementation-session checks: Prisma schema validation, backend and demo-script
-type checking, both production builds, 23 auth/metric/privacy tests, and two Chrome
-browser contract tests passed. The latter check mobile sign-in, navigation, and a
-repository form submission against explicit test fixtures. After the database URL
-was updated, all three migrations were applied successfully and all 20 PostgreSQL
-integration tests passed, including the manual-provider workflow, unchanged sync
-replay, authorization, partial edits, and inherited private-meeting visibility.
-Browser fixtures remain separate from these database checks.
-
-The demo was subsequently seeded and checked against the configured database:
-two demo projects, five shared demo users, 29 synced source records per project,
-and all four provider connections ready. The demo login was also verified.
-The generated demo password is stored as `DEMO_PASSWORD` in the ignored
-`api/.env`; it is not printed by the scripts. Run `pnpm demo:verify` in `api/`
-to repeat these read-only login and dashboard checks.
+Run database integration tests against a migrated development or test database. They create temporary fixtures. The browser suite uses installed Chrome and starts Vite when needed. Its mocked API calls let it check the UI independently of PostgreSQL.

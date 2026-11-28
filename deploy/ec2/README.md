@@ -1,20 +1,34 @@
-# Simple EC2 deployment with PM2
+# Deploy FlowLens on Ubuntu EC2
 
-Use your existing SSH login user for the repository and **both app processes**.
-No extra application user, API systemd unit, permission groups, or copying files
-to `/var/www` is needed. Nginx remains the system service handling domains/HTTPS.
+FlowLens uses one Ubuntu EC2 instance and the `ubuntu` SSH account. The checkout is at `~/FlowLens`. Two PM2 processes serve the app, and Nginx routes requests by hostname. The API uses the existing Neon PostgreSQL database.
 
-These commands target Ubuntu 22.04/24.04 with Node.js 24 and the existing Neon
-database. They have not been run on your EC2 instance by this agent.
-
-```text
-flowlens.aakarshh.xyz     → Nginx → PM2 flowlens-web :8080 → client/dist
-api.flowlens.aakarshh.xyz → Nginx → PM2 flowlens-api :3000 → Neon
+```mermaid
+flowchart LR
+    Browser["Browser"] -->|"flowlens.aakarshh.xyz"| Nginx["Nginx on EC2"]
+    Browser -->|"api.flowlens.aakarshh.xyz"| Nginx
+    Nginx -->|"127.0.0.1:8080"| Web["PM2 flowlens-web · client/dist"]
+    Nginx -->|"127.0.0.1:3000"| API["PM2 flowlens-api · Express"]
+    API --> DB[("Neon PostgreSQL")]
 ```
 
-## 1. Install the tools
+The EC2 terminal showed both PM2 processes online and a successful API health request through Nginx. The frontend initially returned a 404. Commit `4084388` fixes the PM2 homepage setting and was verified with PM2's static server. The steps below include DNS and TLS checks so you can verify the public endpoints from your instance.
 
-Over SSH, install missing tools on Ubuntu:
+## 1. Prepare EC2 and DNS
+
+On the EC2 security group, allow TCP **80** and **443** from the internet. Limit TCP **22** to your SSH IP. The internal app ports **3000** and **8080** stay out of the inbound rules. If the instance also has UFW enabled, allow SSH and HTTP/HTTPS there. [AWS security group examples](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-rules-reference.html)
+
+Point both DNS names at the same EC2 public IPv4 address. An associated Elastic IP gives you a stable address and is billed as a public IPv4 address. In Hostinger, open the DNS zone for `aakarshh.xyz`. Make these changes at the authoritative DNS provider if the domain uses different nameservers. [AWS Elastic IP documentation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html) · [Hostinger DNS instructions](https://www.hostinger.com/support/1583227-how-to-point-a-domain-to-your-vps-at-hostinger/)
+
+| Type | Name | Value |
+| --- | --- | --- |
+| A | `flowlens` | EC2 public IPv4 address |
+| A | `api.flowlens` | The same EC2 public IPv4 address |
+
+Replace conflicting records for those two names. If an old AAAA record exists for either name, keep it only if it points to IPv6 configured on EC2.
+
+## 2. Install the tools and clone the repository
+
+If these tools are already installed, skip to the build. The following is the Ubuntu bootstrap for Node.js 24. [NodeSource installation reference](https://github.com/nodesource/distributions)
 
 ```bash
 sudo apt update
@@ -26,227 +40,132 @@ sudo npm install -g pnpm@10.33.0 pm2
 sudo systemctl enable --now nginx
 ```
 
-Use `sudo` for OS/global installations, but run all `pm2 start`, `stop`, `restart`,
-`logs`, and `save` commands as your normal SSH user. Do not use `sudo pm2 start`:
-that would create a separate root-owned PM2 process list.
-
-## 2. Open your checkout
-
-If the project is already cloned, `cd` into that checkout. Otherwise:
+Clone the repository once. For the existing deployment, open the checkout directly.
 
 ```bash
-git clone YOUR_REPOSITORY_URL ~/FlowLens
+git clone https://github.com/aakarsh-2004/FlowLens.git ~/FlowLens
 cd ~/FlowLens
 ```
 
-The PM2 configuration resolves paths from its own location, so the checkout can
-be in your home directory or your existing `/opt/flowlens` folder. Run subsequent
-commands from the repository root unless a command changes directories. Transfer
-or push/pull the latest deployment files before using them on EC2.
+Use the `ubuntu` account for builds and PM2 commands. Installing OS packages and reloading Nginx requires `sudo`. Running PM2 as root would use a different process list.
 
-If you installed the previous API service, stop it once before starting PM2:
+## 3. Set the environment and build both apps
 
-```bash
-# Only needed if you installed the earlier systemd setup:
-sudo systemctl disable --now flowlens-api
-```
-
-This prevents two API processes from competing for port 3000. The old `flowlens`
-account can remain unused; there is no need to delete it or move the checkout.
-
-## 3. Configure backend environment
-
-If `api/.env` already has the correct database URL and secret, **keep it** and
-edit only the needed settings. Otherwise copy the blank template:
+If `api/.env` is missing, copy the [deployment example](api.env.example). If the file already exists, edit it in place to retain the database URL and JWT secret.
 
 ```bash
-cp deploy/ec2/api.env.example api/.env
+cd ~/FlowLens
+test -f api/.env || install -m 600 deploy/ec2/api.env.example api/.env
 nano api/.env
 chmod 600 api/.env
 ```
 
 ```dotenv
 DATABASE_URL="YOUR_NEON_POSTGRES_CONNECTION_STRING"
-JWT_SECRET="YOUR_RANDOM_SECRET"
+JWT_SECRET="YOUR_GENERATED_SECRET"
 PORT=3000
 CLIENT_ORIGIN="https://flowlens.aakarshh.xyz"
 ```
 
-Generate a fresh secret if necessary:
+Keep Neon's SSL parameters in the connection string. For a new install, run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` to generate the secret. Prisma applies pending migrations to the database in `DATABASE_URL`.
 
 ```bash
-node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-```
-
-Keep Neon's SSL parameters. The API loads `.env` from `api/`; the PM2 config sets
-the working directory automatically. No database credentials go in the PM2
-config or frontend environment. The PM2 config fixes the API port to 3000 and
-production CORS origin to `https://flowlens.aakarshh.xyz`.
-
-## 4. Build both apps
-
-From the repository root:
-
-```bash
-cd api
+cd ~/FlowLens/api
 pnpm install --frozen-lockfile --ignore-scripts
-pnpm run build
+pnpm build
 pnpm exec prisma migrate deploy
 
-cd ../client
+cd ~/FlowLens/client
 npm ci
-VITE_API_URL=https://api.flowlens.aakarshh.xyz/api/v1 npm run build
-cd ..
+npm run build
 ```
 
-The tracked `client/.env.production` also contains this API URL. The explicit
-build variable prevents an old shell setting from overriding it. Build on Linux;
-do not copy Windows node_modules to EC2. Keep development dependencies installed
-during the build because TypeScript, Vite, and Prisma need them.
+The tracked [frontend production settings](../../client/.env.production) put `https://api.flowlens.aakarshh.xyz/api/v1` into the browser bundle. The API allows requests from the frontend origin through CORS. Rebuild if the API URL changes. Restart the API if its `.env` changes. The [PM2 configuration](ecosystem.config.js) sets the production port and allowed frontend origin when starting the API.
 
-PM2 serves the built frontend using its own static SPA server. It does not run
-the Vite development or preview server. The API runs compiled `dist/src/server.js`.
-
-## 5. Start both apps with PM2
-
-From the repository root, as your normal SSH user:
+## 4. Start PM2 and check both local ports
 
 ```bash
+cd ~/FlowLens
 pm2 start deploy/ec2/ecosystem.config.js
 pm2 status
 pm2 save
+
 curl -fsS http://127.0.0.1:3000/health
 curl -I http://127.0.0.1:8080/
 ```
 
-You should see `flowlens-api` and `flowlens-web` online. The health endpoint
-returns `{"status":"ok"}` and the frontend returns HTTP 200. Opening a project
-after login additionally checks the database connection.
+Expect `{"status":"ok"}` from Express and `200 OK` from the frontend. PM2 serves the React build from `client/dist` and runs the compiled API from `api/dist/src/server.js`. For boot recovery, run `pm2 startup` as `ubuntu`, run the exact `sudo` command it prints, then run `pm2 save` again. [PM2 static server](https://pm2.keymetrics.io/docs/usage/expose/) · [PM2 startup](https://pm2.keymetrics.io/docs/usage/startup/)
 
-For automatic recovery after an EC2 reboot:
+If port 3000 is already in use because you enabled the earlier FlowLens API system service, stop that service with `sudo systemctl disable --now flowlens-api` before starting the PM2 API.
 
-```bash
-pm2 startup
-# Run the exact sudo command PM2 prints for your current SSH user.
-pm2 save
-```
+## 5. Route both names through Nginx
 
-PM2 generates its own boot integration. You do not need to write or maintain a
-custom systemd unit. This does not replace Nginx, which remains enabled separately.
-
-## 6. Domains and Nginx
-
-Associate an Elastic IP with EC2 and add these records in the authoritative DNS
-zone for `aakarshh.xyz` (Hostinger if that is where your nameservers point):
-
-| Type | Name | Value |
-| --- | --- | --- |
-| A | flowlens | EC2 Elastic IPv4 address |
-| A | api.flowlens | The same EC2 Elastic IPv4 address |
-
-Keep unrelated website/email records. Replace conflicting A/CNAME records only
-for these hostnames; remove old AAAA records unless EC2 IPv6 is configured.
-Elastic/public IPv4 addresses incur AWS charges. Associating an Elastic IP can
-change the IP you use for SSH.
-
-Allow ports **80 and 443** publicly in the EC2 security group, and restrict
-port **22** to your IP. Keep **3000, 8080, 5173, and 5432 closed publicly**.
-If UFW is already enabled, allow OpenSSH and Nginx Full there as well.
-
-Install the Nginx template from the repository root:
+For a fresh HTTP setup, install the [Nginx configuration](nginx.conf). If Certbot already configured HTTPS, preserve the existing TLS and redirect settings and apply any proxy changes to that config in place.
 
 ```bash
+cd ~/FlowLens
 sudo install -m 644 deploy/ec2/nginx.conf /etc/nginx/sites-available/flowlens
 sudo ln -sfn /etc/nginx/sites-available/flowlens /etc/nginx/sites-enabled/flowlens
-sudo nginx -t
-sudo systemctl reload nginx
+sudo nginx -t && sudo systemctl reload nginx
+
 curl -I -H 'Host: flowlens.aakarshh.xyz' http://127.0.0.1/
 curl -fsS -H 'Host: api.flowlens.aakarshh.xyz' http://127.0.0.1/health
 ```
 
-The template sends frontend traffic to port 8080 and API traffic to port 3000.
-It preserves `/api/v1/...`; Express manages API routing and CORS.
+The Host header selects the correct site before DNS is ready. Nginx sends the frontend to port 8080 and the API to port 3000. The proxy preserves the full API path, including `/api/v1/`.
 
-If Certbot already configured HTTPS on this machine, do not overwrite its active
-server blocks blindly. Back up `/etc/nginx/sites-available/flowlens`, change only
-the frontend `location /` to `proxy_pass http://127.0.0.1:8080;`, and remove old
-frontend `root`, `index`, `try_files`, `/assets/`, and `= /index.html` locations.
-Keep Certbot's certificate/redirect settings and the existing API server block.
-Test with `sudo nginx -t` before reloading.
+## 6. Enable and verify HTTPS
 
-## 7. Enable HTTPS on a new installation
-
-Once both DNS records resolve to EC2 and HTTP is reachable:
+Verify both DNS answers point to EC2 before requesting certificates. For a fresh Ubuntu setup using the Certbot snap, run the following commands. [Certbot for Nginx](https://certbot.eff.org/instructions?os=snap&ws=nginx)
 
 ```bash
 dig +short A flowlens.aakarshh.xyz
 dig +short A api.flowlens.aakarshh.xyz
 sudo apt install -y snapd
 sudo snap install --classic certbot
-sudo /snap/bin/certbot --nginx --redirect -d flowlens.aakarshh.xyz -d api.flowlens.aakarshh.xyz
+sudo /snap/bin/certbot --nginx --redirect \
+  -d flowlens.aakarshh.xyz -d api.flowlens.aakarshh.xyz
 sudo /snap/bin/certbot renew --dry-run
+
+curl -I https://flowlens.aakarshh.xyz/
+curl -fsS https://api.flowlens.aakarshh.xyz/health
 ```
 
-Now visit `https://flowlens.aakarshh.xyz`. Browser API requests should go to
-`https://api.flowlens.aakarshh.xyz/api/v1/...`. Both hostnames need valid HTTPS.
+Open [the dashboard](https://flowlens.aakarshh.xyz), sign in, and open a project. The health endpoint checks the HTTP process. Opening a project also checks that the frontend can reach the API and that the API can query Neon.
 
-## Daily commands
-
-Run these from the same SSH user:
+## Update a running deployment
 
 ```bash
-pm2 status
-pm2 logs flowlens-api --lines 100
-pm2 logs flowlens-web --lines 100
+cd ~/FlowLens
+git pull --ff-only
 
-pm2 stop flowlens-api
-pm2 start flowlens-api
-pm2 restart flowlens-api
+cd api
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm build
+pnpm exec prisma migrate deploy
 
-pm2 stop flowlens-web
-pm2 start flowlens-web
-pm2 restart flowlens-web
+cd ../client
+npm ci
+npm run build
 
-# Manage both FlowLens apps together, without affecting other PM2 apps:
-pm2 stop deploy/ec2/ecosystem.config.js
+cd ..
 pm2 startOrRestart deploy/ec2/ecosystem.config.js
 pm2 save
 ```
 
-After editing `api/.env`, restart `flowlens-api` so dotenv reloads it. After
-changing frontend code or the API URL, rebuild `client/` and restart
-`flowlens-web`. Restarting alone does not rebuild either app.
+Routine app updates use the existing Nginx configuration. For daily process control, use the commands below with `flowlens-api` or `flowlens-web`. [PM2 process management](https://pm2.keymetrics.io/docs/usage/process-management/)
 
-For updates, pull the reviewed commit, repeat the build/migration steps, then:
+| Task | Command example |
+| --- | --- |
+| Check both processes | `pm2 status` |
+| Read logs | `pm2 logs flowlens-api --lines 50` |
+| Stop a process | `pm2 stop flowlens-web` |
+| Start it again | `pm2 start flowlens-web` |
+| Restart the API after editing `api/.env` | `pm2 restart flowlens-api` |
 
-```bash
-pm2 startOrRestart deploy/ec2/ecosystem.config.js
-pm2 save
-```
-
-No rsync or Nginx file changes are needed for normal frontend updates. If Nginx
-returns 502, check `pm2 status`, the two local curl checks, and
-`sudo tail -n 100 /var/log/nginx/error.log`.
-
-If port 8080 returns **404** despite `flowlens-web` being online, verify that
-`client/dist/index.html` exists and that `PM2_SERVE_HOMEPAGE` is `/index.html`
-(with a leading slash, not `./index.html`). PM2 concatenates this URL path with
-the static directory, so the dot-prefixed form can resolve to `client/dist./index.html`.
-After correcting the ecosystem file, apply its environment again:
-
-```bash
-ls -l client/dist/index.html
-pm2 restart deploy/ec2/ecosystem.config.js --only flowlens-web --update-env
-pm2 save
-curl -I http://127.0.0.1:8080/
-curl -I -H 'Host: flowlens.aakarshh.xyz' http://127.0.0.1/
-```
-
-Both checks should return 200. Restart from the ecosystem file rather than only
-by process name, so PM2 picks up the corrected static-server environment.
-
-References: [PM2 static SPA server](https://pm2.keymetrics.io/docs/usage/expose/),
-[PM2 startup/save](https://pm2.keymetrics.io/docs/usage/startup/),
-[PM2 process management](https://pm2.keymetrics.io/docs/usage/process-management/),
-[Hostinger DNS](https://www.hostinger.com/support/1583227-how-to-point-a-domain-to-your-vps-at-hostinger/),
-[Certbot](https://certbot.eff.org/instructions?os=snap&ws=nginx).
+| Symptom | What to check |
+| --- | --- |
+| PM2 is online, but port 8080 returns 404 | Check `client/dist/index.html`. The homepage value must be `/index.html`. PM2 appends it to the directory, so `./index.html` can become `client/dist./index.html`. Apply the corrected file with `pm2 restart deploy/ec2/ecosystem.config.js --only flowlens-web --update-env`, then run `pm2 save` |
+| Nginx returns 502 | Request each local port directly. Check PM2 status and `sudo tail -n 50 /var/log/nginx/error.log` |
+| API works locally, but sign-in or project loading fails in the browser | Check HTTPS on both names, the frontend API URL in the browser Network panel, and the API logs for CORS or Neon errors |
+| Certbot cannot validate a name | Check that both A records point to the instance, any AAAA records match its IPv6 setup, and port 80 is publicly reachable |
