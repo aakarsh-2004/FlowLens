@@ -28,6 +28,7 @@ model users {
   organizationRelationships organization_relationships[]
   projectMembers            project_members[]
   features                  features[]
+  sourceRecords             source_records[]
 }
 
 model organization_relationships {
@@ -44,48 +45,59 @@ model organization_relationships {
 }
 
 model projects {
-  id              String            @id @default(uuid())
-  name            String
-  description     String?
-  status          String?
-  start_date      DateTime          @db.Date
-  end_date        DateTime          @db.Date
-  organization_id String
-  created_at      DateTime          @default(now())
-  isActive        Boolean           @default(true)
-  organization    organizations     @relation(fields: [organization_id], references: [id])
-  projectMembers  project_members[]
-  features        features[]
-  milestones      milestones[]
+  id                String               @id @default(uuid())
+  name              String
+  description       String?
+  status            String?
+  start_date        DateTime             @db.Date
+  end_date          DateTime             @db.Date
+  organization_id   String
+  created_at        DateTime             @default(now())
+  isActive          Boolean              @default(true)
+  organization      organizations        @relation(fields: [organization_id], references: [id])
+  projectMembers    project_members[]
+  features          features[]
+  milestones        milestones[]
+  sourceConnections source_connections[]
+  sourceRecords     source_records[]
+  activityEvents    activity_events[]
+  snapshots         metric_snapshots[]
+  alerts            risk_alerts[]
+  settings          Json                 @default("{}")
 }
 
 model project_members {
-  id           String   @id @default(uuid())
-  project_id   String
-  user_id      String
-  project_role String
-  role         Role
-  joined_at    DateTime @default(now())
-  created_at   DateTime @default(now())
-  project      projects @relation(fields: [project_id], references: [id])
-  user         users    @relation(fields: [user_id], references: [id])
+  id             String   @id @default(uuid())
+  project_id     String
+  user_id        String
+  project_role   String
+  role           Role
+  allocation_pct Int      @default(100)
+  joined_at      DateTime @default(now())
+  created_at     DateTime @default(now())
+  project        projects @relation(fields: [project_id], references: [id])
+  user           users    @relation(fields: [user_id], references: [id])
 
   @@unique([project_id, user_id])
 }
 
 model features {
-  id          String       @id @default(uuid())
-  name        String
-  description String?
-  status      String?
-  project_id  String
-  owner_id    String
-  target_date DateTime     @db.Date
-  created_at  DateTime     @default(now())
-  isActive    Boolean      @default(true)
-  project     projects     @relation(fields: [project_id], references: [id])
-  owner       users        @relation(fields: [owner_id], references: [id])
-  milestones  milestones[]
+  id                String           @id @default(uuid())
+  name              String
+  description       String?
+  status            String?
+  project_id        String
+  owner_id          String
+  target_date       DateTime         @db.Date
+  created_at        DateTime         @default(now())
+  isActive          Boolean          @default(true)
+  project           projects         @relation(fields: [project_id], references: [id])
+  owner             users            @relation(fields: [owner_id], references: [id])
+  milestones        milestones[]
+  parent_feature_id String?
+  parent            features?        @relation("FeatureTree", fields: [parent_feature_id, project_id], references: [id, project_id])
+  children          features[]       @relation("FeatureTree")
+  sourceRecords     source_records[]
 
   @@unique([id, project_id])
 }
@@ -108,4 +120,116 @@ enum Role {
   PROJECT_MANAGER
   MEMBER
   GUEST
+}
+
+model source_connections {
+  id             String           @id @default(uuid())
+  project_id     String
+  provider       String
+  name           String
+  state          String           @default("NEVER_SYNCED")
+  last_synced_at DateTime?
+  created_at     DateTime         @default(now())
+  project        projects         @relation(fields: [project_id], references: [id])
+  records        source_records[]
+  runs           sync_runs[]
+
+  @@unique([project_id, provider])
+  @@unique([id, project_id])
+}
+
+model source_records {
+  id                String             @id @default(uuid())
+  project_id        String
+  connection_id     String
+  external_id       String
+  kind              String
+  title             String
+  status            String
+  user_id           String?
+  feature_id        String?
+  details           Json               @default("{}")
+  history           Json               @default("[]")
+  synced_details    Json?
+  synced_at         DateTime?
+  source_created_at DateTime           @default(now())
+  updated_at        DateTime           @updatedAt
+  created_at        DateTime           @default(now())
+  project           projects           @relation(fields: [project_id], references: [id])
+  connection        source_connections @relation(fields: [connection_id, project_id], references: [id, project_id])
+  user              users?             @relation(fields: [user_id], references: [id], onDelete: SetNull)
+  feature           features?          @relation(fields: [feature_id, project_id], references: [id, project_id])
+  outgoing          record_links[]     @relation("RecordSource")
+  incoming          record_links[]     @relation("RecordTarget")
+
+  @@unique([connection_id, kind, external_id])
+  @@unique([id, project_id])
+  @@index([project_id, kind, updated_at])
+}
+
+model record_links {
+  id         String         @id @default(uuid())
+  project_id String
+  source_id  String
+  target_id  String
+  relation   String
+  evidence   String
+  actor_id   String
+  created_at DateTime       @default(now())
+  source     source_records @relation("RecordSource", fields: [source_id, project_id], references: [id, project_id], onDelete: Cascade)
+  target     source_records @relation("RecordTarget", fields: [target_id, project_id], references: [id, project_id], onDelete: Cascade)
+
+  @@unique([source_id, target_id, relation])
+}
+
+model sync_runs {
+  id            String             @id @default(uuid())
+  connection_id String
+  state         String
+  processed     Int                @default(0)
+  error         String?
+  started_at    DateTime           @default(now())
+  finished_at   DateTime?
+  connection    source_connections @relation(fields: [connection_id], references: [id])
+}
+
+model activity_events {
+  id          String   @id @default(uuid())
+  project_id  String
+  actor_id    String
+  record_id   String?
+  event_type  String
+  message     String
+  occurred_at DateTime @default(now())
+  project     projects @relation(fields: [project_id], references: [id])
+
+  @@index([project_id, occurred_at])
+}
+
+model metric_snapshots {
+  id            String   @id @default(uuid())
+  project_id    String
+  version       Int      @default(1)
+  window_start  DateTime
+  window_end    DateTime
+  values        Json
+  calculated_at DateTime @default(now())
+  project       projects @relation(fields: [project_id], references: [id])
+
+  @@index([project_id, calculated_at])
+}
+
+model risk_alerts {
+  id              String   @id @default(uuid())
+  project_id      String
+  key             String
+  title           String
+  severity        String
+  evidence        Json
+  state           String   @default("OPEN")
+  acknowledged_by String?
+  updated_at      DateTime @updatedAt
+  project         projects @relation(fields: [project_id], references: [id])
+
+  @@unique([project_id, key])
 }

@@ -8,6 +8,7 @@ import { errorHandler } from "./middlewares/error.js";
 import { me } from "./modules/auth/auth.controller.js";
 import { organizationsRouter } from "./modules/organizations/organizations.routes.js";
 import { projectsRouter } from "./modules/projects/projects.routes.js";
+import { workspaceRouter } from "./modules/workspace/workspace.routes.js";
 
 export const app: Express = express();
 
@@ -23,11 +24,17 @@ app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/organizations", organizationsRouter);
 app.use("/api/v1/projects", projectsRouter);
 
-app.get("/api/v1/me", authenticate, (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
-}, me);
+app.get(
+  "/api/v1/me",
+  authenticate,
+  (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  },
+  me,
+);
 
+app.use("/api/v1", workspaceRouter);
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });
 });

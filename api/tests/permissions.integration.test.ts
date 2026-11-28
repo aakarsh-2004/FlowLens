@@ -102,7 +102,7 @@ test("organization and project permission matrix against PostgreSQL", async (t) 
         ...memberBody, id, joined_at: timestamp, created_at: timestamp, project_id: otherProject.id,
       }, orgAdmin);
       assert.deepEqual(membership, {
-        ...memberBody, id, project_id: project.id, joined_at: timestamp, created_at: timestamp,
+        ...memberBody, id, project_id: project.id, joined_at: timestamp, created_at: timestamp, allocation_pct: 100,
       });
     });
     await post(`/projects/${project.id}/members`, {

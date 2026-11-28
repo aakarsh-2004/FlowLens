@@ -1,5 +1,10 @@
 # FlowLens
 
+The manual-provider prototype is documented in [the prototype guide](docs/prototype-guide.md).
+Its staged implementation plan and relationships are in
+[the implementation plan](docs/implementation-plan.md). GitHub, Jira, Calendar
+and Meet data are created in the local admin UI, then synchronized manually.
+
 **Project intelligence, without switching between five tools.**
 
 FlowLens is a project intelligence platform that brings together engineering and collaboration data from **Jira, GitHub, Google Calendar, and Google Meet**. It gives project managers a clear view of project progress, delivery risks, team workload, code-review bottlenecks, and relevant project activity.

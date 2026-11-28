@@ -4,7 +4,8 @@ import { config } from "../config/config.js";
 
 const adapter = new PrismaPg({
   connectionString: config.databaseUrl,
-  connectionTimeoutMillis: 5000,
+  // Remote PostgreSQL may need time to establish TLS or resume after being idle.
+  connectionTimeoutMillis: 30000,
 });
 
 export const prisma = new PrismaClient({ adapter });

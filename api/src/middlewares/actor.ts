@@ -12,6 +12,8 @@ declare global {
 
 // Read permissions from the database on every request, so changes take effect immediately.
 export const loadActor: RequestHandler = async (req, _res, next) => {
-  req.actor = await requireActiveUser(req.userId!);
+  if (!req.actor || req.actor.id !== req.userId) {
+    req.actor = await requireActiveUser(req.userId!);
+  }
   next();
 };
