@@ -228,6 +228,23 @@ No rsync or Nginx file changes are needed for normal frontend updates. If Nginx
 returns 502, check `pm2 status`, the two local curl checks, and
 `sudo tail -n 100 /var/log/nginx/error.log`.
 
+If port 8080 returns **404** despite `flowlens-web` being online, verify that
+`client/dist/index.html` exists and that `PM2_SERVE_HOMEPAGE` is `/index.html`
+(with a leading slash, not `./index.html`). PM2 concatenates this URL path with
+the static directory, so the dot-prefixed form can resolve to `client/dist./index.html`.
+After correcting the ecosystem file, apply its environment again:
+
+```bash
+ls -l client/dist/index.html
+pm2 restart deploy/ec2/ecosystem.config.js --only flowlens-web --update-env
+pm2 save
+curl -I http://127.0.0.1:8080/
+curl -I -H 'Host: flowlens.aakarshh.xyz' http://127.0.0.1/
+```
+
+Both checks should return 200. Restart from the ecosystem file rather than only
+by process name, so PM2 picks up the corrected static-server environment.
+
 References: [PM2 static SPA server](https://pm2.keymetrics.io/docs/usage/expose/),
 [PM2 startup/save](https://pm2.keymetrics.io/docs/usage/startup/),
 [PM2 process management](https://pm2.keymetrics.io/docs/usage/process-management/),

@@ -30,7 +30,8 @@ module.exports = {
         PM2_SERVE_PATH: path.join(root, "client", "dist"),
         PM2_SERVE_PORT: 8080,
         PM2_SERVE_SPA: "true",
-        PM2_SERVE_HOMEPAGE: "./index.html",
+        // PM2 appends this URL path to PM2_SERVE_PATH; it needs a leading slash.
+        PM2_SERVE_HOMEPAGE: "/index.html",
       },
     },
   ],
